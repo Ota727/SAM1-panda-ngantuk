@@ -2197,8 +2197,45 @@ textarea,
     background-color: #161E2E !important;
     color: #EDF1FA !important;
 }
-[data-baseweb="calendar"] * {
+/* Calendar popup dark mode */
+[data-testid="stDateInputCalendar"],
+[role="dialog"]:has([data-testid="stDateInputCalendar"]),
+.react-aria-Popover:has([data-testid="stDateInputCalendar"]) {
+    background-color: #253045 !important;
     color: #EDF1FA !important;
+    border-color: #64748B !important;
+    color-scheme: dark !important;
+}
+
+/* Calendar text and dates */
+[data-testid="stDateInputCalendar"] * {
+    color: #EDF1FA !important;
+    -webkit-text-fill-color: #EDF1FA !important;
+}
+
+/* Calendar buttons */
+[data-testid="stDateInputCalendar"] button {
+    background-color: transparent !important;
+}
+
+/* Hovered dates */
+[data-testid="stDateInputCalendar"] button:hover,
+[data-testid="stDateInputCalendar"] [data-hovered="true"] {
+    background-color: #384761 !important;
+    border-radius: 6px !important;
+}
+
+/* Selected date */
+[data-testid="stDateInputCalendar"] [data-selected="true"] {
+    background-color: #4F60C4 !important;
+    border-radius: 6px !important;
+    color: #FFFFFF !important;
+}
+
+/* Disabled and unavailable dates */
+[data-testid="stDateInputCalendar"] [data-disabled="true"],
+[data-testid="stDateInputCalendar"] [data-outside-month="true"] {
+    opacity: 0.4 !important;
 }
 /* Tombol sekunder & download (termasuk yang punya tooltip help=...) agar kontras di mode gelap */
 .stButton button[data-testid="stBaseButton-secondary"],

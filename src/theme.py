@@ -487,15 +487,15 @@ textarea,
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 42px;
-    height: 42px;
+    width: 64px;
+    height: 64px;
     flex-shrink: 0;
 }}
 .pn-makara-img {{
-    width: 40px;
-    height: 41px;
-    object-fit: cover;
-    border-radius: 8px;
+    width: 64px;
+    height: 64px;
+    object-fit: contain;
+    border-radius: 0;
     display: block;
 }}
 .pn-brand-mark {{
@@ -978,12 +978,16 @@ textarea,
     margin: 0;
 }}
 .pn-status-thumb {{
-    width: 34px;
-    height: 34px;
-    border-radius: 6px;
-    object-fit: cover;
+    width: 72px;
+    height: 72px;
+    border: none;
+    border-radius: 0;
+    background: transparent;
+    object-fit: contain;
+    object-position: center;
     flex-shrink: 0;
-    border: 1px solid var(--border-hairline);
+    box-shadow: none;
+    transform: translateY(-3px);
 }}
 /* --- Responsif Layar HP (<= 640px) --- */
 @media (max-width: 640px) {{
@@ -1037,12 +1041,12 @@ textarea,
         font-size: 1.15rem;
     }}
     .pn-makara-wrap {{
-        width: 36px;
-        height: 36px;
+        width: 48px;
+        height: 48px;
     }}
     .pn-makara-img {{
-        width: 34px;
-        height: 35px;
+        width: 48px;
+        height: 48px;
     }}
 
     .pn-live-banner {{
