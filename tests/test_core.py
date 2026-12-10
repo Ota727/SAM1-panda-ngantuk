@@ -223,15 +223,17 @@ class TestSecurityHardening(unittest.TestCase):
         auth_html = render_auth_header_html()
         potongan_tanpa_img = [
             render_live_quiz_banner_html(item, now),
-            render_schedule_row_html(item, now, (now + timedelta(minutes=5), xss_kat)),
-            render_schedule_row_html(item, now, None),  # Tanpa notif_berikutnya -> tidak boleh jadi code block!
             render_notification_log_html(xss_judul, xss_kat, "19:40 WIB", "kuis_berjalan", False),
             render_background_strip_html(False, None, False, True),
+        ]
+        potongan_dengan_img = [
+            render_schedule_row_html(item, now, (now + timedelta(minutes=5), xss_kat)),
+            render_schedule_row_html(item, now, None),  # Tanpa notif_berikutnya -> tidak boleh jadi code block!
         ]
         for frag in potongan_tanpa_img:
             self.assertNotIn("<img ", frag)
 
-        for frag in potongan_tanpa_img + [topbar_html, auth_html]:
+        for frag in potongan_tanpa_img + potongan_dengan_img + [topbar_html, auth_html]:
             self.assertNotIn("<script>", frag)
             self.assertNotIn("<img src=x", frag)
             self.assertNotIn("<svg ", frag)
@@ -245,7 +247,11 @@ class TestSecurityHardening(unittest.TestCase):
             self.assertIn("data:image/png;base64,", hdr)
             self.assertIn("pn-fsk-vbar", hdr)
             self.assertIn("Fakultas Ilmu Komputer", hdr)
-        self.assertIn("DB: Neon PostgreSQL", topbar_html)
+        self.assertIn("2606123456", topbar_html)
+        self.assertIn("Sync: 19:40 WIB", topbar_html)
+        self.assertNotIn("Lokal", topbar_html)
+        self.assertNotIn("Worker aktif", topbar_html)
+        self.assertNotIn("DB: Neon PostgreSQL", topbar_html)
 
         # Pastikan palet Fasilkom UI, guard input putih terang, & CSS responsif HP (<= 640px) tersedia
         css = ambil_css_utama(mode_auth=False)
@@ -761,12 +767,14 @@ class TestMesinNotifikasiDanQuietHours(unittest.TestCase):
         t_2jam = deadline - timedelta(hours=2)
         res1 = cek_dan_kirim_notifikasi(t_2jam, self.db_path, self._kirim_palsu, self.key_path)
         self.assertEqual(len(res1), 1)
-        self.assertIn("H-3 jam", res1[0]["judul"])
+        self.assertIn("Saatnya Cek Final", res1[0]["judul"])
+        self.assertNotIn("H-", res1[0]["judul"])
 
-        # Masuk H-45 menit -> terkirim H-45 menit
+        # Masuk H-45 menit (< 24 jam) -> terkirim tanpa label H-X di judul
         res2 = cek_dan_kirim_notifikasi(deadline - timedelta(minutes=40), self.db_path, self._kirim_palsu, self.key_path)
         self.assertEqual(len(res2), 1)
-        self.assertIn("H-45 menit", res2[0]["judul"])
+        self.assertIn("Lab 8", res2[0]["judul"])
+        self.assertNotIn("H-", res2[0]["judul"])
 
         # Edit jadwal manual
         manual = JadwalItem("Manual::Tugas::Umum::Belajar", "Tugas", "Belajar", "Umum", deadline, sumber="manual")

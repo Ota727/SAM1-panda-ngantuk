@@ -18,6 +18,7 @@ import json
 import os
 import secrets
 from datetime import date, datetime, timedelta, timezone
+from src.theme import _rapikan_html
 
 import streamlit as st
 import streamlit.components.v1 as components
@@ -99,6 +100,7 @@ from src.notifier import (
     kirim_desktop_toast,
     kirim_discord_webhook,
     mulai_worker_background,
+    pilih_path_gambar_urgensi,
     worker_sedang_aktif,
 )
 from src.pdf_kelas import cari_kelas_dari_pdf, pdf_tersedia
@@ -112,6 +114,7 @@ from src.security import (
     validasi_url_scele,
 )
 from src.theme import (
+    _ambil_asset_data_uri,
     ambil_css_utama,
     render_auth_header_html,
     render_background_strip_html,
@@ -129,11 +132,11 @@ from src.theme import (
 # Inisialisasi Halaman, Database, & Background Worker
 # ---------------------------------------------------------------------------
 
-_MAKARA_ICON = BASE_DIR / "assets" / "makara_fasilkom.png"
+LOGO = BASE_DIR / "assets" / "More Then 3 Days.png"
 
 st.set_page_config(
     page_title="Panda Ngantuk — Fasilkom UI",
-    page_icon=str(_MAKARA_ICON) if _MAKARA_ICON.is_file() else None,
+    page_icon=str(LOGO) if LOGO.is_file() else None,
     layout="wide",
     initial_sidebar_state="collapsed",
 )
@@ -144,9 +147,7 @@ def inisialisasi_db_sekali(target_db: str) -> bool:
     inisialisasi_db()
     return True
 
-
 inisialisasi_db_sekali(f"{label_backend_db()}:{DB_PATH}")
-
 
 @st.cache_resource
 def jalankan_worker_sekali():
@@ -328,14 +329,15 @@ def _render_js_tersembunyi(html_script: str) -> None:
         components.html(html_script, height=0, width=0)
 
 
-def _kirim_notifikasi_browser(judul: str, pesan: str, minta_izin: bool = False) -> None:
+def _kirim_notifikasi_browser(judul: str, pesan: str, minta_izin: bool = False, icon_uri: str | None = None) -> None:
     """
     Memicu Web Notification API bawaan browser agar notifikasi muncul langsung di
     sistem perangkat (Windows, macOS, maupun browser HP) ketika izin diberikan.
     Seluruh teks di-encode memakai `json.dumps` agar bebas JS injection.
     """
-    j_json = json.dumps(sanitasi_teks(judul, 180))
-    p_json = json.dumps(sanitasi_teks(pesan, 360))
+    j_json = json.dumps(sanitasi_teks(judul, 180)).replace("<", "\\u003c")
+    p_json = json.dumps(sanitasi_teks(pesan, 360)).replace("<", "\\u003c")
+    icon_json = json.dumps(icon_uri) if icon_uri else "undefined"
     minta_js = "true" if minta_izin else "false"
     _render_js_tersembunyi(
         f"""
@@ -351,7 +353,7 @@ def _kirim_notifikasi_browser(judul: str, pesan: str, minta_izin: bool = False) 
             var N = targetWin.Notification;
             var show = function() {{
                 try {{
-                    new N({j_json}, {{ body: {p_json}, tag: 'panda-ngantuk' }});
+                    new N({j_json}, {{ body: {p_json}, icon: {icon_json}, tag: 'panda-ngantuk' }});
                 }} catch (e) {{}}
             }};
             if (N.permission === 'granted') {{
@@ -595,13 +597,18 @@ def render_halaman_autentikasi() -> None:
                 type="password",
                 max_chars=1024,
                 help=(
-                    "Di SCELE: Calendar → Export calendar → pilih 'All events' "
-                    "dan 'Recent and next 60 days' → klik 'Get calendar URL'."
+                    "Pilih All events → Recent and next 60 days "
+                    "→ Get calendar URL, lalu salin URL tersebut."
                 ),
             ).strip()
+
+            st.caption(
+                "Belum memiliki URL kalender? "
+                "[Ambil di SCeLe ↗](https://scele.cs.ui.ac.id/calendar/export.php)"
+            )
             prodi_manual = st.selectbox(
                 "Program Studi (dipakai jika tanpa URL SCELE / tanpa PDF kelas)",
-                ["IK", "SI", "AI", "Umum"],
+                ["IK", "SI", "AI", "Umum"], filter_mode=None
             )
             tombol_daftar = st.form_submit_button("Daftar & Sinkronkan", use_container_width=True)
 
@@ -777,32 +784,87 @@ def _proses_registrasi(
 # ---------------------------------------------------------------------------
 
 def _tampilkan_banner_kuis_berjalan_dan_toast(npm: str) -> None:
-    """Merender banner Kuis Sedang Berjalan (HTML ter-escape) dan toast in-app."""
     sekarang = datetime.now(timezone.utc)
-    daftar_aktif = ambil_jadwal_user(npm, sertakan_berakhir=False, sekarang=sekarang)
-    kuis_live = [item for item in daftar_aktif if item.sedang_berjalan(sekarang)]
+    daftar_aktif = ambil_jadwal_user(
+        npm, sertakan_berakhir=False, sekarang=sekarang
+    )
+    kuis_live = [
+        item for item in daftar_aktif
+        if item.sedang_berjalan(sekarang)
+    ]
+
+    def ambil_ikon_notifikasi(log):
+        judul = log["judul"]
+        pesan = sanitasi_teks(log["pesan"], 500)
+
+        kandidat = [
+            item for item in daftar_aktif
+            if not item.selesai
+            and pesan.startswith(sanitasi_teks(item.kategori, 120) + " ")
+            and judul.endswith(
+                (" — " + item.nama, ": " + item.nama)
+            )
+        ]
+
+        if len(kandidat) == 1:
+            item = kandidat[0]
+            gambar = pilih_path_gambar_urgensi(
+                item.tingkat_urgensi(sekarang),
+                item.sisa_timedelta(sekarang).total_seconds(),
+            )
+
+            if gambar:
+                return _ambil_asset_data_uri(gambar.name)
+
+        return _ambil_asset_data_uri("More Then 3 Days.png")
 
     for kuis in kuis_live:
-        st.markdown(render_live_quiz_banner_html(kuis, sekarang), unsafe_allow_html=True)
+        st.markdown(
+            render_live_quiz_banner_html(kuis, sekarang),
+            unsafe_allow_html=True,
+        )
 
-    belum_dibaca = ambil_log_notifikasi_ui(npm, batas=5, hanya_belum_dibaca=True)
+    belum_dibaca = ambil_log_notifikasi_ui(
+        npm, batas=5, hanya_belum_dibaca=True
+    )
     terakhir_id = st.session_state.get("toast_terakhir_id")
+
     if belum_dibaca:
         id_terbaru = belum_dibaca[0]["id"]
+
         if terakhir_id is None:
             entri = belum_dibaca[0]
-            if entri["waktu_dibuat"] and (sekarang - entri["waktu_dibuat"]) <= timedelta(minutes=10):
+
+            if entri["waktu_dibuat"] and (
+                sekarang - entri["waktu_dibuat"]
+            ) <= timedelta(minutes=10):
+
                 st.toast(f"{entri['judul']}\n{entri['pesan']}")
-                _kirim_notifikasi_browser(entri["judul"], entri["pesan"], minta_izin=False)
+
+                _kirim_notifikasi_browser(
+                    entri["judul"],
+                    entri["pesan"],
+                    minta_izin=False,
+                    icon_uri=ambil_ikon_notifikasi(entri),
+                )
+
             st.session_state["toast_terakhir_id"] = id_terbaru
+
         elif id_terbaru > terakhir_id:
             for item_log in reversed(belum_dibaca):
                 if item_log["id"] > terakhir_id:
-                    st.toast(f"{item_log['judul']}\n{item_log['pesan']}")
-                    _kirim_notifikasi_browser(item_log["judul"], item_log["pesan"], minta_izin=False)
+                    st.toast(
+                        f"{item_log['judul']}\n{item_log['pesan']}"
+                    )
+
+                    _kirim_notifikasi_browser(
+                        item_log["judul"],
+                        item_log["pesan"],
+                        minta_izin=False,
+                        icon_uri=ambil_ikon_notifikasi(item_log),
+                    )
+
             st.session_state["toast_terakhir_id"] = id_terbaru
-
-
 if hasattr(st, "fragment"):
 
     @st.fragment(run_every="30s")
@@ -862,7 +924,7 @@ def render_tab_jadwal(npm: str, prodi: str) -> None:
             bagian_aktif.append(f'"{cari_state}"')
         label_filter += f" (Aktif: {', '.join(bagian_aktif)})"
 
-    with st.expander(label_filter, expanded=False):
+    with st.expander(label_filter, expanded=False, key="exp_filter"):
         kol_cari, kol_kat, kol_jenis, kol_urut = st.columns([3.0, 2.4, 1.5, 2.0])
         kata_kunci = kol_cari.text_input(
             "Cari judul atau mata kuliah",
@@ -870,12 +932,12 @@ def render_tab_jadwal(npm: str, prodi: str) -> None:
             max_chars=100,
             key="flt_cari",
         ).strip().lower()
-        pilih_kategori = kol_kat.selectbox("Mata Kuliah", opsi_matkul, key="flt_matkul")
-        pilih_jenis = kol_jenis.selectbox("Jenis", ["Semua", "Kuis", "Tugas"], key="flt_jenis")
+        pilih_kategori = kol_kat.selectbox("Mata Kuliah", opsi_matkul, key="flt_matkul", filter_mode=None)
+        pilih_jenis = kol_jenis.selectbox("Jenis", ["Semua", "Kuis", "Tugas"], key="flt_jenis", filter_mode=None)
         pilih_urut = kol_urut.selectbox(
             "Urutkan",
             ["Tenggat Terdekat", "Tenggat Terjauh", "Nama (A-Z)"],
-            key="flt_urut",
+            key="flt_urut", filter_mode=None
         )
 
         c_opt1, c_opt2, c_opt3 = st.columns(3)
@@ -1070,182 +1132,8 @@ def render_tab_pengaturan_notifikasi(npm: str, profil: dict) -> None:
         unsafe_allow_html=True,
     )
     _render_kontrol_background(prefix_key="notif_tab", tampilkan_opsi_autostart=True)
-
     daftar_aturan = ambil_aturan_pengingat(npm)
-    st.markdown(
-        render_section_header_html("Titik Pengingat Sebelum Deadline (H-X)", len(daftar_aturan)),
-        unsafe_allow_html=True,
-    )
-    st.caption(
-        "Tambahkan kapan saja notifikasi muncul sebelum tenggat—misalnya H-3 hari, H-2 hari, "
-        "H-1 hari, H-3 jam, atau H-45 menit."
-    )
-
-    k1, k2, k3 = st.columns([2.4, 2.2, 1.4])
-    satuan = k2.selectbox("Satuan", ["hari", "jam", "menit"])
-    batas_maks = {"hari": 30, "jam": 720, "menit": 43200}[satuan]
-    nilai_default = {"hari": 3, "jam": 3, "menit": 30}[satuan]
-    angka = k1.number_input(
-        "Waktu sebelum tenggat",
-        min_value=1,
-        max_value=batas_maks,
-        value=min(nilai_default, batas_maks),
-        step=1,
-    )
-    k3.write("")  # Penyejajar vertikal label input
-    if k3.button("Tambah Aturan", type="primary", use_container_width=True):
-        pengali = {"hari": 1440, "jam": 60, "menit": 1}[satuan]
-        ok, pesan = tambah_aturan_pengingat(npm, int(angka) * pengali)
-        if ok:
-            st.session_state["flash_aturan_ok"] = pesan
-            st.rerun()
-        else:
-            st.warning(pesan)
-
-    if "flash_aturan_ok" in st.session_state:
-        st.success(st.session_state.pop("flash_aturan_ok"))
-    if "flash_aturan_warn" in st.session_state:
-        st.warning(st.session_state.pop("flash_aturan_warn"))
-
-    p1, p2, p3, p4 = st.columns(4)
-    for kol, label_btn, mnt in [
-        (p1, "+ H-7 hari", 7 * 1440),
-        (p2, "+ H-12 jam", 12 * 60),
-        (p3, "+ H-1 jam", 60),
-        (p4, "+ H-30 menit", 30),
-    ]:
-        if kol.button(label_btn, use_container_width=True):
-            ok_p, msg_p = tambah_aturan_pengingat(npm, mnt)
-            if ok_p:
-                st.session_state["flash_aturan_ok"] = msg_p
-            else:
-                st.session_state["flash_aturan_warn"] = msg_p
-            st.rerun()
-
-    if not daftar_aturan:
-        st.markdown(
-            render_empty_state_html("Belum ada titik pengingat H-X. Tambahkan minimal satu aturan di atas."),
-            unsafe_allow_html=True,
-        )
-    else:
-        for aturan_id, menit in daftar_aturan:
-            c1, c2 = st.columns([8.8, 1.4])
-            c1.markdown(
-                render_rule_row_html(format_aturan_menit(menit), menit),
-                unsafe_allow_html=True,
-            )
-            if c2.button("Hapus", key=f"del_rule_{aturan_id}", use_container_width=True):
-                hapus_aturan_pengingat(npm, aturan_id)
-                st.rerun()
-
-    st.markdown(
-        render_section_header_html("Kuis Sedang Berjalan, Pengulangan, & Jam Tenang", 4),
-        unsafe_allow_html=True,
-    )
-
     pengaturan = ambil_pengaturan_notifikasi(npm)
-    with st.form("form_pengaturan_notifikasi"):
-        aktif = st.checkbox("Aktifkan notifikasi otomatis di latar belakang", value=pengaturan.aktif)
-
-        col_a, col_b = st.columns(2)
-        with col_a:
-            st.markdown("**Kuis Sedang Berjalan**")
-            notif_kuis_berjalan = st.checkbox(
-                "Notifikasi otomatis saat ada kuis sedang berlangsung",
-                value=pengaturan.notif_kuis_berjalan,
-            )
-            ulang_kuis_menit = st.number_input(
-                "Ulangi selama kuis buka setiap (menit; 0 = sekali saat mulai)",
-                min_value=0,
-                max_value=MAX_REPEAT_INTERVAL_MINUTES,
-                value=pengaturan.ulang_kuis_menit,
-                step=5,
-            )
-            notif_sebelum_kuis = st.number_input(
-                "Pengingat persiapan sebelum kuis buka (menit; 0 = nonaktif)",
-                min_value=0,
-                max_value=180,
-                value=pengaturan.notif_sebelum_kuis_menit,
-                step=5,
-            )
-
-        with col_b:
-            st.markdown("**Pengulangan Deadline & Auto-Sync**")
-            ulang_deadline_menit = st.number_input(
-                "Ulangi pengingat deadline setiap (menit; 0 = hanya titik H-X)",
-                min_value=0,
-                max_value=MAX_REPEAT_INTERVAL_MINUTES,
-                value=pengaturan.ulang_deadline_menit,
-                step=15,
-            )
-            batas_ulang_jam = st.number_input(
-                "Mulai pengulangan jika sisa waktu <= (jam)",
-                min_value=1,
-                max_value=168,
-                value=pengaturan.batas_ulang_jam,
-                step=1,
-            )
-            auto_sync_menit = st.number_input(
-                "Auto-sync URL SCELE setiap (menit; 0 = manual saja)",
-                min_value=0,
-                max_value=720,
-                value=pengaturan.auto_sync_menit,
-                step=5,
-            )
-
-        st.markdown("**Mode Tenang (Quiet Hours) & Kanal**")
-        q_col1, q_col2, q_col3 = st.columns([2, 1.2, 1.2])
-        quiet_aktif = q_col1.checkbox(
-            "Aktifkan Jam Tenang untuk tugas rutin",
-            value=pengaturan.quiet_hours_aktif,
-        )
-        quiet_start = q_col2.number_input("Mulai (WIB)", min_value=0, max_value=23, value=pengaturan.quiet_start_jam)
-        quiet_end = q_col3.number_input("Selesai (WIB)", min_value=0, max_value=23, value=pengaturan.quiet_end_jam)
-
-        kuis_tembus = st.checkbox(
-            "Izinkan Kuis Sedang Berjalan / Kuis Malam tetap menembus Jam Tenang",
-            value=pengaturan.kuis_tembus_quiet,
-        )
-        notif_jadwal_baru = st.checkbox(
-            "Kirim notifikasi jika auto-sync menemukan tugas/kuis baru atau perubahan jadwal",
-            value=pengaturan.notif_jadwal_baru,
-        )
-        notif_discord_aktif = st.checkbox(
-            "Kirim ke Discord Webhook pribadi (disarankan untuk HP & server multi-user)",
-            value=pengaturan.notif_discord_aktif,
-        )
-        if SERVER_MODE:
-            st.caption("Mode Server Multi-User aktif: Windows Toast lokal dimatikan demi privasi.")
-            notif_desktop_lokal = False
-        else:
-            notif_desktop_lokal = st.checkbox(
-                "Kirim Windows Desktop Toast lokal (untuk laptop pribadimu sendiri)",
-                value=pengaturan.notif_desktop_lokal,
-            )
-
-        simpan = st.form_submit_button("Simpan Pengaturan Notifikasi")
-
-    if simpan:
-        simpan_pengaturan_notifikasi(
-            PengaturanNotifikasi(
-                npm=npm,
-                aktif=aktif,
-                ulang_deadline_menit=int(ulang_deadline_menit),
-                batas_ulang_jam=int(batas_ulang_jam),
-                notif_kuis_berjalan=notif_kuis_berjalan,
-                ulang_kuis_menit=int(ulang_kuis_menit),
-                notif_sebelum_kuis_menit=int(notif_sebelum_kuis),
-                auto_sync_menit=int(auto_sync_menit),
-                notif_jadwal_baru=notif_jadwal_baru,
-                quiet_hours_aktif=quiet_aktif,
-                quiet_start_jam=int(quiet_start),
-                quiet_end_jam=int(quiet_end),
-                kuis_tembus_quiet=kuis_tembus,
-                notif_discord_aktif=notif_discord_aktif,
-                notif_desktop_lokal=notif_desktop_lokal,
-            )
-        )
-        st.success("Pengaturan notifikasi berhasil disimpan.")
 
     kol_wh, kol_tes = st.columns([1.4, 1])
     with kol_wh:
@@ -1282,25 +1170,32 @@ def render_tab_pengaturan_notifikasi(npm: str, profil: dict) -> None:
             if not jadwal_aktif:
                 judul = "Panda Ngantuk — Tes Notifikasi Perangkat"
                 isi = "Notifikasi langsung ke perangkat berhasil aktif dan siap mengingatkan tenggatmu."
+                gambar_path = BASE_DIR / "assets" / "No Active Deadline.png"
             else:
                 terdekat = jadwal_aktif[0]
+                sekarang_tes = datetime.now(timezone.utc)
                 judul = f"Pengingat {terdekat.jenis}: {terdekat.nama}"
                 isi = (
                     f"{terdekat.kategori}\n"
-                    f"Sisa waktu: {format_sisa_waktu(terdekat.sisa_timedelta())}\n"
+                    f"Sisa waktu: {format_sisa_waktu(terdekat.sisa_timedelta(sekarang_tes))}\n"
                     f"Tenggat: {format_waktu_wib(terdekat.waktu_selesai)}"
                 )
+                gambar_path = pilih_path_gambar_urgensi(
+                    terdekat.tingkat_urgensi(sekarang_tes),
+                    terdekat.sisa_timedelta(sekarang_tes).total_seconds(),
+                )
             st.toast(f"{judul}\n{isi}")
-            _kirim_notifikasi_browser(judul, isi, minta_izin=True)
+            icon_uri = _ambil_asset_data_uri(gambar_path.name) if gambar_path else None
+            _kirim_notifikasi_browser(judul, isi, minta_izin=True, icon_uri=icon_uri)
             kanal_ok = ["Toast Browser"]
             if not SERVER_MODE and pengaturan.notif_desktop_lokal:
-                if kirim_desktop_toast(judul, isi):
-                    kanal_ok.insert(0, "Notifikasi Windows (Perangkat)")
+                if kirim_desktop_toast(judul, isi, gambar_path=gambar_path):
+                        kanal_ok.insert(0, "Notifikasi Windows (Perangkat)")
                 else:
                     st.warning(
                         "Notifikasi Windows gagal dipicu. Pastikan mode Do Not Disturb / "
                         "Focus Assist Windows mati dan notifikasi aktif di Windows Settings."
-                    )
+                )
             if pengaturan.notif_discord_aktif and profil["punya_discord_webhook"]:
                 try:
                     wh = ambil_discord_webhook_terdekripsi(npm)
@@ -1327,6 +1222,208 @@ def render_tab_pengaturan_notifikasi(npm: str, profil: dict) -> None:
             else:
                 st.info("Belum ada notifikasi baru yang jatuh tempo saat ini.")
 
+    if "buka_pengaturan_lanjutan_notif" not in st.session_state:
+        st.session_state["buka_pengaturan_lanjutan_notif"] = False
+
+    status_notif = "Aktif" if pengaturan.aktif else "Nonaktif"
+    status_quiet = (
+        f"{pengaturan.quiet_start_jam:02d}:00–{pengaturan.quiet_end_jam:02d}:00 WIB"
+        if pengaturan.quiet_hours_aktif
+        else "Nonaktif"
+    )
+    st.write("")
+    st.caption(
+        f"Ringkasan saat ini: Notifikasi {status_notif} · "
+        f"{len(daftar_aturan)} aturan H-X · Jam Tenang: {status_quiet}"
+    )
+
+    ikon_panah = "▲ Tutup" if st.session_state["buka_pengaturan_lanjutan_notif"] else "▼ Buka"
+    if st.button(
+        f"⚙️ Pengaturan Lanjutan Notifikasi ({ikon_panah})",
+        key="btn_pengaturan_lanjutan_notif",
+        use_container_width=True,
+    ):
+        st.session_state["buka_pengaturan_lanjutan_notif"] = not st.session_state[
+            "buka_pengaturan_lanjutan_notif"
+        ]
+        st.rerun()
+
+    if st.session_state["buka_pengaturan_lanjutan_notif"]:
+        with st.container(border=True):
+
+            st.markdown(
+                render_section_header_html("Titik Pengingat Sebelum Deadline (H-X)", len(daftar_aturan)),
+                unsafe_allow_html=True,
+            )
+            st.caption(
+                "Tambahkan kapan saja notifikasi muncul sebelum tenggat—misalnya H-3 hari, H-2 hari, "
+                "H-1 hari, H-3 jam, atau H-45 menit."
+            )
+
+            k1, k2, k3 = st.columns([2.4, 2.2, 1.4])
+            satuan = k2.selectbox("Satuan", ["hari", "jam", "menit"], filter_mode=None)
+            batas_maks = {"hari": 30, "jam": 720, "menit": 43200}[satuan]
+            nilai_default = {"hari": 3, "jam": 3, "menit": 30}[satuan]
+            angka = k1.number_input(
+                "Waktu sebelum tenggat",
+                min_value=1,
+                max_value=batas_maks,
+                value=min(nilai_default, batas_maks),
+                step=1,
+            )
+            k3.write("")  # Penyejajar vertikal label input
+            if k3.button("Tambah Aturan", type="primary", use_container_width=True):
+                pengali = {"hari": 1440, "jam": 60, "menit": 1}[satuan]
+                ok, pesan = tambah_aturan_pengingat(npm, int(angka) * pengali)
+                if ok:
+                    st.session_state["flash_aturan_ok"] = pesan
+                    st.rerun()
+                else:
+                    st.warning(pesan)
+
+            if "flash_aturan_ok" in st.session_state:
+                st.success(st.session_state.pop("flash_aturan_ok"))
+            if "flash_aturan_warn" in st.session_state:
+                st.warning(st.session_state.pop("flash_aturan_warn"))
+
+            p1, p2, p3, p4 = st.columns(4)
+            for kol, label_btn, mnt in [
+                (p1, "+ H-7 hari", 7 * 1440),
+                (p2, "+ H-12 jam", 12 * 60),
+                (p3, "+ H-1 jam", 60),
+                (p4, "+ H-30 menit", 30),
+            ]:
+                if kol.button(label_btn, use_container_width=True):
+                    ok_p, msg_p = tambah_aturan_pengingat(npm, mnt)
+                    if ok_p:
+                        st.session_state["flash_aturan_ok"] = msg_p
+                    else:
+                        st.session_state["flash_aturan_warn"] = msg_p
+                    st.rerun()
+
+            if not daftar_aturan:
+                st.markdown(
+                    render_empty_state_html("Belum ada titik pengingat H-X. Tambahkan minimal satu aturan di atas."),
+                    unsafe_allow_html=True,
+                )
+            else:
+                for aturan_id, menit in daftar_aturan:
+                    c1, c2 = st.columns([8.8, 1.4])
+                    c1.markdown(
+                        render_rule_row_html(format_aturan_menit(menit), menit),
+                        unsafe_allow_html=True,
+                    )
+                    if c2.button("Hapus", key=f"del_rule_{aturan_id}", use_container_width=True):
+                        hapus_aturan_pengingat(npm, aturan_id)
+                        st.rerun()
+
+            st.markdown(
+                render_section_header_html("Kuis Sedang Berjalan, Pengulangan, & Jam Tenang", 4),
+                unsafe_allow_html=True,
+            )
+
+            with st.form("form_pengaturan_notifikasi"):
+                aktif = st.checkbox("Aktifkan notifikasi otomatis di latar belakang", value=pengaturan.aktif)
+
+                col_a, col_b = st.columns(2)
+                with col_a:
+                    st.markdown("**Kuis Sedang Berjalan**")
+                    notif_kuis_berjalan = st.checkbox(
+                        "Notifikasi otomatis saat ada kuis sedang berlangsung",
+                        value=pengaturan.notif_kuis_berjalan,
+                    )
+                    ulang_kuis_menit = st.number_input(
+                        "Ulangi selama kuis buka setiap (menit; 0 = sekali saat mulai)",
+                        min_value=0,
+                        max_value=MAX_REPEAT_INTERVAL_MINUTES,
+                        value=pengaturan.ulang_kuis_menit,
+                        step=5,
+                    )
+                    notif_sebelum_kuis = st.number_input(
+                        "Pengingat persiapan sebelum kuis buka (menit; 0 = nonaktif)",
+                        min_value=0,
+                        max_value=180,
+                        value=pengaturan.notif_sebelum_kuis_menit,
+                        step=5,
+                    )
+
+                with col_b:
+                    st.markdown("**Pengulangan Deadline & Auto-Sync**")
+                    ulang_deadline_menit = st.number_input(
+                        "Ulangi pengingat deadline setiap (menit; 0 = hanya titik H-X)",
+                        min_value=0,
+                        max_value=MAX_REPEAT_INTERVAL_MINUTES,
+                        value=pengaturan.ulang_deadline_menit,
+                        step=15,
+                    )
+                    batas_ulang_jam = st.number_input(
+                        "Mulai pengulangan jika sisa waktu <= (jam)",
+                        min_value=1,
+                        max_value=168,
+                        value=pengaturan.batas_ulang_jam,
+                        step=1,
+                    )
+                    auto_sync_menit = st.number_input(
+                        "Auto-sync URL SCELE setiap (menit; 0 = manual saja)",
+                        min_value=0,
+                        max_value=720,
+                        value=pengaturan.auto_sync_menit,
+                        step=5,
+                    )
+
+                st.markdown("**Mode Tenang (Quiet Hours) & Kanal**")
+                q_col1, q_col2, q_col3 = st.columns([2, 1.2, 1.2])
+                quiet_aktif = q_col1.checkbox(
+                    "Aktifkan Jam Tenang untuk tugas rutin",
+                    value=pengaturan.quiet_hours_aktif,
+                )
+                quiet_start = q_col2.number_input("Mulai (WIB)", min_value=0, max_value=23, value=pengaturan.quiet_start_jam)
+                quiet_end = q_col3.number_input("Selesai (WIB)", min_value=0, max_value=23, value=pengaturan.quiet_end_jam)
+
+                kuis_tembus = st.checkbox(
+                    "Izinkan Kuis Sedang Berjalan / Kuis Malam tetap menembus Jam Tenang",
+                    value=pengaturan.kuis_tembus_quiet,
+                )
+                notif_jadwal_baru = st.checkbox(
+                    "Kirim notifikasi jika auto-sync menemukan tugas/kuis baru atau perubahan jadwal",
+                    value=pengaturan.notif_jadwal_baru,
+                )
+                notif_discord_aktif = st.checkbox(
+                    "Kirim ke Discord Webhook pribadi (disarankan untuk HP & server multi-user)",
+                    value=pengaturan.notif_discord_aktif,
+                )
+                if SERVER_MODE:
+                    st.caption("Mode Server Multi-User aktif: Windows Toast lokal dimatikan demi privasi.")
+                    notif_desktop_lokal = False
+                else:
+                    notif_desktop_lokal = st.checkbox(
+                        "Kirim Windows Desktop Toast lokal (untuk laptop pribadimu sendiri)",
+                        value=pengaturan.notif_desktop_lokal,
+                    )
+
+                simpan = st.form_submit_button("Simpan Pengaturan Notifikasi")
+
+            if simpan:
+                simpan_pengaturan_notifikasi(
+                    PengaturanNotifikasi(
+                        npm=npm,
+                        aktif=aktif,
+                        ulang_deadline_menit=int(ulang_deadline_menit),
+                        batas_ulang_jam=int(batas_ulang_jam),
+                        notif_kuis_berjalan=notif_kuis_berjalan,
+                        ulang_kuis_menit=int(ulang_kuis_menit),
+                        notif_sebelum_kuis_menit=int(notif_sebelum_kuis),
+                        auto_sync_menit=int(auto_sync_menit),
+                        notif_jadwal_baru=notif_jadwal_baru,
+                        quiet_hours_aktif=quiet_aktif,
+                        quiet_start_jam=int(quiet_start),
+                        quiet_end_jam=int(quiet_end),
+                        kuis_tembus_quiet=kuis_tembus,
+                        notif_discord_aktif=notif_discord_aktif,
+                        notif_desktop_lokal=notif_desktop_lokal,
+                    )
+                )
+                st.success("Pengaturan notifikasi berhasil disimpan.")
 
 def render_tab_manual_dan_ics(npm: str, profil: dict) -> None:
     """Tab tambah jadwal manual (validasi tanggal ekstrem & masa lalu) serta impor .ics."""
@@ -1341,20 +1438,23 @@ def render_tab_manual_dan_ics(npm: str, profil: dict) -> None:
             m for m in daftar_opsi_matkul_prodi(profil["prodi"], []) if m != "Semua"
         ] + ["Lainnya (ketik di bawah)"]
 
+        r1, r2 = st.columns([1, 2])
+        jenis = r1.selectbox("Jenis", ["Tugas", "Kuis"], filter_mode=None)
+        pilihan_mk = r2.selectbox("Mata Kuliah", opsi_mk_manual, filter_mode=None)
+
         with st.form("form_tambah_manual"):
             nama = st.text_input(
                 "Judul Tugas / Kuis",
                 placeholder="Contoh: Kuis 5 Matematika Diskret",
                 max_chars=200,
             ).strip()
-            r1, r2 = st.columns([1, 2])
-            jenis = r1.selectbox("Jenis", ["Tugas", "Kuis"])
-            pilihan_mk = r2.selectbox("Mata Kuliah", opsi_mk_manual)
-            kategori_kustom = st.text_input(
-                "Mata Kuliah Lainnya (kosongkan jika sudah dipilih di atas)",
-                placeholder="Contoh: MPK Bahasa Inggris",
-                max_chars=120,
-            ).strip()
+            kategori_kustom = ""
+            if pilihan_mk == "Lainnya (ketik di bawah)":
+                kategori_kustom = st.text_input(
+                    "Nama Mata Kuliah Lainnya",
+                    placeholder="Contoh: MPK Bahasa Inggris",
+                    max_chars=120,
+                ).strip()
 
             st.caption("Waktu Mulai (khusus Kuis untuk deteksi Kuis Sedang Berjalan):")
             km1, km2 = st.columns(2)
@@ -1656,21 +1756,15 @@ def render_dashboard(npm: str) -> None:
         format_jam_wib(profil["terakhir_sync"]) if profil["terakhir_sync"] else None
     )
 
-    status_bg = _ambil_status_background()
-    worker_hidup = worker_sedang_aktif() or status_bg["proses_aktif"]
-
     h1, h2, h3 = st.columns([7.2, 1.8, 1.0], vertical_alignment="center")
     h1.markdown(
         render_topbar_html(
-            npm=profil["npm"],
-            prodi=profil["prodi"],
-            worker_aktif=worker_hidup,
-            mode_server=SERVER_MODE,
-            terakhir_sync_teks=terakhir_sync_teks,
-            backend_db=label_backend_db(),
-        ),
-        unsafe_allow_html=True,
-    )
+        npm=profil["npm"],
+        prodi=profil["prodi"],
+        terakhir_sync_teks=terakhir_sync_teks,
+    ),
+    unsafe_allow_html=True,
+)
 
     if h2.button(
         "Sinkronkan",
@@ -1735,11 +1829,476 @@ def render_dashboard(npm: str) -> None:
                         st.write(f"- **{escape_markdown(matkul)}:** {escape_markdown(nama_kelas)}")
         render_tab_riwayat_dan_keamanan(npm, profil)
 
+def _baca_tema_cookie() -> bool:
+    try:
+        cookies = getattr(getattr(st, "context", None), "cookies", None)
+        if cookies is None:
+            return False
+        return str(cookies.get("pn_theme") or "").strip().lower() == "dark"
+    except Exception:
+        return False
+
+
+def _simpan_tema_cookie(gelap: bool) -> None:
+    nilai = "dark" if gelap else "light"
+    _render_js_tersembunyi(
+        f"""
+        <script>
+        (function() {{
+            var secure = window.location.protocol === 'https:' ? '; Secure' : '';
+            var c = 'pn_theme={nilai}; path=/; max-age=31536000; SameSite=Lax' + secure;
+            try {{ window.parent.document.cookie = c; }} catch (e) {{}}
+            try {{ document.cookie = c; }} catch (e) {{}}
+        }})();
+        </script>
+        """
+    )
+
+
+def _baca_tema_cookie() -> bool:
+    try:
+        cookies = getattr(getattr(st, "context", None), "cookies", None)
+        if cookies is None:
+            return False
+        return str(cookies.get("pn_theme") or "").strip().lower() == "dark"
+    except Exception:
+        return False
+
+
+def _simpan_tema_cookie(gelap: bool) -> None:
+    nilai = "dark" if gelap else "light"
+    _render_js_tersembunyi(
+        f"""
+        <script>
+        (function() {{
+            var secure = window.location.protocol === 'https:' ? '; Secure' : '';
+            var c = 'pn_theme={nilai}; path=/; max-age=31536000; SameSite=Lax' + secure;
+            try {{ window.parent.document.cookie = c; }} catch (e) {{}}
+            try {{ document.cookie = c; }} catch (e) {{}}
+        }})();
+        </script>
+        """
+    )
+
+
+def tampilkan_tema(mode_auth: bool) -> None:
+    if "mode_gelap" not in st.session_state:
+        st.session_state["mode_gelap"] = _baca_tema_cookie()
+        st.session_state["_tema_cookie_tersimpan"] = st.session_state["mode_gelap"]
+
+    with st.container(key="pilihan_tema"):
+        gelap = st.toggle("🌙 Mode gelap", key="mode_gelap")
+
+    if st.session_state.get("_tema_cookie_tersimpan") != gelap:
+        _simpan_tema_cookie(gelap)
+        st.session_state["_tema_cookie_tersimpan"] = gelap
+
+    css = ambil_css_utama(mode_auth=mode_auth)
+
+    if gelap:
+        # Warna kiri berasal dari tema asli, warna kanan untuk mode gelap.
+        palet = {
+            "#F6F7FA": "#101520",  # Latar halaman
+            "#FFFFFF": "#1B2332",  # Kartu, form, dan input
+            "#EEF0F5": "#242E40",
+            "#EAECEF": "#242E40",  # Latar navigasi tab
+            "#F8FAFC": "#222C3D",
+            "#FCFDFF": "#1B2332",
+            "#FCFDFC": "#192D26",
+            "#DDE2EC": "#364155",  # Garis tepi
+            "#D5DCE6": "#455168",
+            "#CBD5E1": "#526077",
+            "#0F172A": "#EDF1FA",  # Teks utama
+            "#475569": "#C2CCDD",  # Teks pendukung
+            "#64748B": "#ABB8CB",
+            "#070C9B": "#ADB9FF",  # Aksen biru
+            "#05087A": "#C8D0FF",
+            "#EEF0FF": "#252F51",
+            "#C7D2FE": "#485780",
+            "#B91C1C": "#FFADB5",  # Mendesak
+            "#FEF2F2": "#392029",
+            "#FECACA": "#754151",
+            "#9A3412": "#FFC58F",  # Peringatan
+            "#FFF7ED": "#39291D",
+            "#FED7AA": "#785238",
+            "#15803D": "#9BE4B2",  # Selesai
+            "#F0FDF4": "#192F29",
+            "#BBF7D0": "#375D4D",
+            "#334155": "#D1DBEA",  # Status netral
+            "#F1F5F9": "#253042",
+            "#E2E8F0": "#414F64",
+        }
+
+        for warna_terang, warna_gelap in palet.items():
+            css = css.replace(warna_terang, warna_gelap)
+
+        css = css.replace("color-scheme: light", "color-scheme: dark")
+        css = css.replace(
+            "rgba(255, 255, 255, 0.78)",
+            "rgba(45, 56, 78, 0.95)",
+        )
+
+        css += """
+<style>
+.stApp {
+    --text-color: #EDF1FA;
+    --background-color: #101520;
+    --secondary-background-color: #242E40;
+}
+/* Judul Tab (Masuk, Daftar Baru, Reset Sandi, Jadwal, Notifikasi, dll.) */
+.stTabs [data-baseweb="tab-list"] {
+    background-color: #1E2738 !important;
+    border-color: #455168 !important;
+}
+.stTabs button[data-baseweb="tab"],
+.stTabs button[data-baseweb="tab"] div,
+.stTabs button[data-baseweb="tab"] p,
+.stTabs button[data-baseweb="tab"] span {
+    color: #CBD5E1 !important;
+    -webkit-text-fill-color: #CBD5E1 !important;
+}
+.stTabs button[data-baseweb="tab"]:hover,
+.stTabs button[data-baseweb="tab"]:hover div,
+.stTabs button[data-baseweb="tab"]:hover p,
+.stTabs button[data-baseweb="tab"]:hover span {
+    background-color: rgba(255, 255, 255, 0.08) !important;
+    color: #FFFFFF !important;
+    -webkit-text-fill-color: #FFFFFF !important;
+}
+.stTabs button[data-baseweb="tab"][aria-selected="true"] {
+    background-color: #2A364D !important;
+    border-color: #64748B !important;
+}
+.stTabs button[data-baseweb="tab"][aria-selected="true"],
+.stTabs button[data-baseweb="tab"][aria-selected="true"] div,
+.stTabs button[data-baseweb="tab"][aria-selected="true"] p,
+.stTabs button[data-baseweb="tab"][aria-selected="true"] span {
+    color: #FFFFFF !important;
+    -webkit-text-fill-color: #FFFFFF !important;
+}
+
+/* Kolom Pengisian (Input, Password, Number, Date/Time, Selectbox) agar kontras dengan form */
+[data-testid="stTextInputRootElement"],
+[data-testid="stNumberInputContainer"],
+[data-baseweb="input"],
+[data-baseweb="base-input"],
+[data-baseweb="select"] > div {
+    background-color: #253045 !important;
+    border: 1px solid #64748B !important;
+}
+input,
+select,
+textarea,
+.stTextInput input,
+.stNumberInput input,
+.stDateInput input,
+.stTimeInput input,
+.stTextArea textarea,
+[data-baseweb="input"] input,
+[data-baseweb="base-input"] input,
+[data-baseweb="select"] input {
+    background-color: #253045 !important;
+    color: #F8FAFC !important;
+    -webkit-text-fill-color: #F8FAFC !important;
+    caret-color: #ADB9FF !important;
+}
+[data-baseweb="select"] > div > div,
+[data-baseweb="select"] span {
+    color: #F8FAFC !important;
+    -webkit-text-fill-color: #F8FAFC !important;
+}
+[data-baseweb="input"] button svg,
+[data-baseweb="select"] svg {
+    fill: #CBD5E1 !important;
+    color: #CBD5E1 !important;
+}
+.stTextInput input::placeholder,
+.stNumberInput input::placeholder,
+.stTextArea textarea::placeholder {
+    color: #94A3B8 !important;
+    -webkit-text-fill-color: #94A3B8 !important;
+}
+[data-baseweb="input"]:focus-within,
+[data-baseweb="base-input"]:focus-within,
+[data-baseweb="select"] > div:focus-within {
+    border-color: #ADB9FF !important;
+    box-shadow: 0 0 0 2px rgba(173, 185, 255, 0.25) !important;
+}
+
+/* Teks markdown umum, list, spinner, & checkbox/toggle */
+[data-testid="stMarkdownContainer"] > p,
+[data-testid="stMarkdownContainer"] > ul li,
+[data-testid="stMarkdownContainer"] > ol li,
+[data-testid="stMarkdownContainer"] > p strong,
+[data-testid="stSpinner"] p,
+[data-testid="stCheckbox"] label p,
+[data-testid="stRadio"] label p {
+    color: #EDF1FA !important;
+}
+/* Caption & label form */
+[data-testid="stCaptionContainer"],
+[data-testid="stCaptionContainer"] *,
+[data-testid="stWidgetLabel"],
+[data-testid="stWidgetLabel"] p,
+[data-testid="stWidgetLabel"] label {
+    color: #C2CCDD !important;
+}
+/* Expander */
+[data-testid="stExpander"] summary {
+    background-color: #242E40 !important;
+    border-color: #364155 !important;
+}
+
+[data-testid="stExpander"] summary:hover {
+    background-color: #313E56 !important;
+}
+
+[data-testid="stExpander"] summary p,
+[data-testid="stExpander"] summary span,
+[data-testid="stExpander"] summary svg {
+    color: #EDF1FA !important;
+    fill: #EDF1FA !important;
+    -webkit-text-fill-color: #EDF1FA !important;
+}
+
+/* Fix dropdown dark mode */
+[data-testid="stSelectbox"] [role="group"] {
+    background-color: #253045 !important;
+    border-color: #64748B !important;
+    color-scheme: dark !important;
+}
+
+[data-testid="stSelectbox"] button {
+    background: #253045 !important;
+    color: #EDF1FA !important;
+    border: none !important;
+}
+
+[data-testid="stSelectbox"] button:hover {
+    background: #313E56 !important;
+}
+
+[data-testid="stSelectbox"] button svg {
+    background: transparent !important;
+    color: #CBD5E1 !important;
+    fill: #CBD5E1 !important;
+}
+
+/* Dropdown options menu */
+[data-testid="stSelectboxVirtualDropdown"],
+[data-testid="stSelectboxVirtualDropdown"] [role="listbox"],
+[data-testid="stSelectboxVirtualDropdown"] [role="option"] {
+    background-color: #253045 !important;
+    color: #EDF1FA !important;
+}
+
+[data-testid="stSelectboxVirtualDropdown"] [role="option"]:hover,
+[data-testid="stSelectboxVirtualDropdown"] [role="option"][aria-selected="true"] {
+    background-color: #384761 !important;
+}
+
+/* Fix dropdown menu borders in dark mode */
+[data-testid="stSelectboxVirtualDropdown"],
+[data-testid="stSelectboxVirtualDropdown"] [role="listbox"] {
+    border: 1px solid #64748B !important;
+    border-radius: 8px !important;
+    background-color: #253045 !important;
+    box-shadow: none !important;
+    outline: none !important;
+}
+
+/* Fix Date & Time Input Dark Mode */
+[data-testid="stDateInputField"],
+[data-testid="stTimeInputField"],
+[data-testid="stDateInput"] [role="group"],
+[data-testid="stTimeInput"] [role="group"] {
+    background: #253045 !important;
+    border-color: #64748B !important;
+    color-scheme: dark !important;
+}
+
+/* Date and time segments */
+[data-testid="stDateInput"] [role="spinbutton"],
+[data-testid="stTimeInput"] [role="spinbutton"],
+[data-testid="stDateInputField"] span,
+[data-testid="stTimeInputField"] span {
+    background: transparent !important;
+    color: #EDF1FA !important;
+    -webkit-text-fill-color: #EDF1FA !important;
+}
+
+/* Calendar and clock buttons */
+[data-testid="stDateInput"] button,
+[data-testid="stTimeInput"] button {
+    background: #253045 !important;
+    color: #CBD5E1 !important;
+}
+
+/* Calendar and clock icons */
+[data-testid="stDateInput"] svg,
+[data-testid="stTimeInput"] svg {
+    background: transparent !important;
+    color: #CBD5E1 !important;
+    fill: #CBD5E1 !important;
+}
+/* Fix remaining Time Input white edges */
+[data-testid="stTimeInput"] [role="group"],
+[data-testid="stTimeInputField"] {
+    background: #253045 !important;
+    border: 1px solid #64748B !important;
+    border-radius: 8px !important;
+    box-shadow: none !important;
+    outline: none !important;
+    overflow: hidden;
+}
+
+[data-testid="stTimeInput"] [role="group"]:focus-within {
+    border-color: #ADB9FF !important;
+}
+/* Fix outer Time Input container */
+[data-testid="stTimeInputTimeDisplay"],
+[data-testid="stTimeInputTimeDisplay"] > div {
+    background-color: #253045 !important;
+    border: none !important;
+    box-shadow: none !important;
+    outline: none !important;
+    border-radius: 8px !important;
+}
+
+/* Keep only one visible border */
+[data-testid="stTimeInputTimeDisplay"] [role="group"] {
+    border: 1px solid #64748B !important;
+}
+
+[data-testid="stTimeInputTimeDisplay"] [role="group"]:focus-within {
+    border-color: #ADB9FF !important;
+}
+
+/* Fix inner containers and time separator */
+[data-testid="stTimeInputField"] *,
+[data-testid="stTimeInput"] [role="group"] * {
+    background-color: transparent !important;
+    color: #EDF1FA !important;
+    -webkit-text-fill-color: #EDF1FA !important;
+}
+
+/* Fix focus appearance */
+[data-testid="stTimeInput"] [role="group"]:focus-within {
+    border-color: #ADB9FF !important;
+}
+/* Tombol unggah file, st.code, & kalender */
+[data-testid="stFileUploaderDropzone"] button {
+    background-color: #242E40 !important;
+    color: #EDF1FA !important;
+    border-color: #526077 !important;
+}
+[data-testid="stCode"] pre,
+[data-testid="stCode"] code {
+    background-color: #161E2E !important;
+    color: #EDF1FA !important;
+}
+[data-baseweb="calendar"] * {
+    color: #EDF1FA !important;
+}
+/* Tombol sekunder & download (termasuk yang punya tooltip help=...) agar kontras di mode gelap */
+.stButton button[data-testid="stBaseButton-secondary"],
+.stButton button:not([kind="primary"]):not([data-testid="stBaseButton-primary"]),
+.stDownloadButton button {
+    background-color: #242E40 !important;
+    border: 1px solid #64748B !important;
+    color: #F8FAFC !important;
+}
+.stButton button[data-testid="stBaseButton-secondary"] *,
+.stButton button:not([kind="primary"]):not([data-testid="stBaseButton-primary"]) *,
+.stDownloadButton button * {
+    color: #F8FAFC !important;
+    -webkit-text-fill-color: #F8FAFC !important;
+}
+.stButton button[data-testid="stBaseButton-secondary"]:hover,
+.stButton button:not([kind="primary"]):not([data-testid="stBaseButton-primary"]):hover,
+.stDownloadButton button:hover {
+    background-color: #313E56 !important;
+    border-color: #94A3B8 !important;
+}
+
+/* Tooltip pop-up (hover help), ikon ?, isi expander, file uploader, & toast */
+[data-baseweb="tooltip"],
+[role="tooltip"],
+[data-testid="stTooltipContent"],
+[data-testid="stToast"] {
+    background-color: #0F172A !important;
+    border: 1px solid #64748B !important;
+    color: #F8FAFC !important;
+}
+[data-baseweb="tooltip"] *,
+[role="tooltip"] *,
+[data-testid="stTooltipContent"] *,
+[data-testid="stToast"] * {
+    color: #F8FAFC !important;
+    -webkit-text-fill-color: #F8FAFC !important;
+}
+[data-testid="stTooltipIcon"] svg {
+    color: #CBD5E1 !important;
+    fill: #CBD5E1 !important;
+}
+[data-testid="stExpanderDetails"] p,
+[data-testid="stExpanderDetails"] li,
+[data-testid="stExpanderDetails"] span,
+[data-testid="stFileUploaderFileName"],
+[data-testid="stFileUploaderDropzone"] small,
+[data-testid="stFileUploaderDropzone"] span {
+    color: #EDF1FA !important;
+}
+/* Alert bawaan Streamlit punya latar terang sendiri */
+[data-testid="stAlert"] [data-testid="stMarkdownContainer"],
+[data-testid="stAlert"] [data-testid="stMarkdownContainer"] * {
+    color: #172033 !important;
+    -webkit-text-fill-color: #172033 !important;
+}
+</style>
+"""
+
+    # Desktop: pojok kanan atas. Layar sempit: rata kanan di atas konten.
+    css += """
+<style>
+/* Hide invisible JavaScript iframe */
+[data-testid="stElementContainer"][width="1px"][height="1px"] {
+    opacity: 0 !important;
+    pointer-events: none !important;
+}
+.st-key-pilihan_tema {
+    width: fit-content !important;
+    margin-left: auto;
+}
+.st-key-pilihan_tema label {
+    padding: 0.35rem 0.75rem;
+    border: 1px solid var(--border-hairline);
+    border-radius: 999px;
+    background: var(--bg-surface);
+}
+.st-key-pilihan_tema label p {
+    color: var(--ink-primary) !important;
+}
+@media (min-width: 800px) {
+    .st-key-pilihan_tema {
+        position: fixed !important;
+        top: 2.7rem;
+        right: 1rem;
+        left: auto;
+        z-index: 20;
+    }
+    .block-container {
+        padding-top: 5.8rem !important;
+    }
+}
+</style>
+"""
+    st.html(css)
 
 def main() -> None:
     npm_login = _pastikan_sesi_masih_sah()
     # Suntikkan CSS Template Resmi Fasilkom UI (lebar 500px untuk Auth, 1060px untuk Dashboard)
-    st.markdown(ambil_css_utama(mode_auth=(npm_login is None)), unsafe_allow_html=True)
+    tampilkan_tema(mode_auth=(npm_login is None))
     # Sinkronkan cookie browser bila ada aksi login/logout tertunda
     _sinkronkan_cookie_browser()
 
