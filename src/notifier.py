@@ -45,6 +45,7 @@ from src.config import (
     SECRET_KEY_PATH,
     SERVER_MODE,
     WORKER_LEASE_SECONDS,
+    BASE_DIR
 )
 from src.database import (
     ambil_aturan_pengingat,
@@ -70,11 +71,21 @@ from src.models import (
 )
 from src.security import cek_host_bukan_ip_privat, validasi_url_discord_webhook
 
+JUDUL_PENGINGAT = {
+    7 * 1440: "Bangun Dulu, Bestie",
+    3 * 1440: "Gas Sebelum Begadang",
+    1440: "Snooze Terakhir!",
+    12 * 60: "Udah Sampai Mana Nich?",
+    6 * 60: "Yuk, Gas Tipis-Tipis Lagi",
+    3 * 60: "Saatnya Cek Final",
+    60: "Udah Klik Submit Belum?",
+}
+
 logger = logging.getLogger("panda_ngantuk.notifier")
 
 try:
     if sys.platform == "win32" and not SERVER_MODE:
-        from windows_toasts import Toast, WindowsToaster
+        from windows_toasts import Toast, ToastDisplayImage, WindowsToaster
     else:
         Toast = None
         WindowsToaster = None
@@ -101,7 +112,9 @@ _PS_WINRT_TOAST = (
     "$t = [System.Security.SecurityElement]::Escape($env:PN_TOAST_TITLE); "
     "$l1 = [System.Security.SecurityElement]::Escape($env:PN_TOAST_LINE1); "
     "$l2 = [System.Security.SecurityElement]::Escape($env:PN_TOAST_LINE2); "
-    "$xmlStr = \"<toast><visual><binding template='ToastGeneric'><text>$t</text><text>$l1</text><text>$l2</text></binding></visual>"
+    "$img = [System.Security.SecurityElement]::Escape($env:PN_TOAST_IMG); "
+    "$imgTag = if ($img) { \"<image placement='appLogoOverride' src='$img'/>\" } else { \"\" }; "
+    "$xmlStr = \"<toast><visual><binding template='ToastGeneric'>$imgTag<text>$t</text><text>$l1</text><text>$l2</text></binding></visual>"
     "<audio src='ms-winsoundevent:Notification.Default'/></toast>\"; "
     "$xml = New-Object Windows.Data.Xml.Dom.XmlDocument; "
     "$xml.LoadXml($xmlStr); "
@@ -124,7 +137,7 @@ _PS_BALLOON_FALLBACK = (
 )
 
 
-def _kirim_toast_winrt_powershell(judul: str, pesan: str) -> bool:
+def _kirim_toast_winrt_powershell(judul: str, pesan: str, gambar_path: Optional[Path] = None) -> bool:
     """
     Mengirim notifikasi native Windows 10/11 langsung ke Notification Center
     memakai WinRT bawaan Windows tanpa dependensi pip tambahan.
@@ -138,6 +151,11 @@ def _kirim_toast_winrt_powershell(judul: str, pesan: str) -> bool:
     env["PN_TOAST_TITLE"] = str(judul or "Panda Ngantuk")[:200]
     env["PN_TOAST_LINE1"] = line1[:240]
     env["PN_TOAST_LINE2"] = line2[:240]
+    env["PN_TOAST_IMG"] = (
+        gambar_path.resolve().as_uri()
+        if gambar_path is not None and gambar_path.is_file()
+        else ""
+    )
 
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     for skrip in (_PS_WINRT_TOAST, _PS_BALLOON_FALLBACK):
@@ -165,8 +183,25 @@ def _kirim_toast_winrt_powershell(judul: str, pesan: str) -> bool:
             logger.warning("Fallback Windows Toast gagal: %s", type(err).__name__)
     return False
 
+def pilih_path_gambar_urgensi(urgensi: str, sisa_detik: float) -> Optional[Path]:
+    if urgensi in ("Selesai", "Berakhir"):
+        nama = "No Active Deadline.png"
+    elif 0 < sisa_detik < 3 * 3600:
+        nama = "less than 3 hours.png"
+    else:
+        nama = {
+            "Dalam 7 hari": "More Then 3 Days.png",
+            "Dalam 3 hari": "1-3 dAYS.png",
+            "Mendesak": "3-24 haours.png",
+            "Sedang Berjalan": "less than 3 hours.png",
+            "Mendatang" : "More Then 3 Days.png",
+        }.get(urgensi)
+    if not nama:
+        return None
+    p = BASE_DIR / "assets" / nama
+    return p if p.is_file() else None
 
-def kirim_desktop_toast(judul: str, pesan: str) -> bool:
+def kirim_desktop_toast(judul: str, pesan: str, gambar_path: Optional[Path] = None) -> bool:
     """
     Mengirim notifikasi desktop langsung ke perangkat Windows (hanya mode lokal non-server):
     1. Coba pustaka `windows-toasts` jika terpasang.
@@ -180,12 +215,14 @@ def kirim_desktop_toast(judul: str, pesan: str) -> bool:
         try:
             notifikasi = Toast()
             notifikasi.text_fields = [judul, pesan]
+            if gambar_path is not None and gambar_path.is_file():
+                notifikasi.AddImage(ToastDisplayImage.fromPath(str(gambar_path)))
             WindowsToaster("Panda Ngantuk").show_toast(notifikasi)
             return True
         except Exception as err:
             logger.warning("windows-toasts gagal (%s), beralih ke WinRT native.", type(err).__name__)
 
-    return _kirim_toast_winrt_powershell(judul, pesan)
+    return _kirim_toast_winrt_powershell(judul, pesan, gambar_path=gambar_path)
 
 
 def kirim_discord_webhook(webhook_url: str, judul: str, pesan: str) -> bool:
@@ -230,6 +267,7 @@ def _kirim_melalui_kanal_user(
     pakai_desktop: bool,
     db_path: Path = DB_PATH,
     key_path: Path = SECRET_KEY_PATH,
+    gambar_path: Optional[Path] = None
 ) -> bool:
     """Mengirim notifikasi melalui kanal eksternal yang diizinkan oleh pengaturan NPM."""
     berhasil = False
@@ -244,7 +282,7 @@ def _kirim_melalui_kanal_user(
                 berhasil = True
 
     if pakai_desktop and not SERVER_MODE:
-        if kirim_desktop_toast(judul, pesan):
+        if kirim_desktop_toast(judul, pesan, gambar_path=gambar_path):
             berhasil = True
 
     return berhasil
@@ -381,6 +419,7 @@ def cek_dan_kirim_notifikasi(
             judul: str,
             pesan: str,
             ulang_menit: int = 0,
+            gambar_path: Optional[Path] = None
         ) -> bool:
             # Klaim atomik di DB: jika 2 worker berpacu, hanya 1 yang menang!
             menang = klaim_notifikasi_atomik(
@@ -409,6 +448,7 @@ def cek_dan_kirim_notifikasi(
                     pakai_desktop=pengaturan.notif_desktop_lokal,
                     db_path=db_path,
                     key_path=key_path,
+                    gambar_path=gambar_path
                 )
             terkirim.append({
                 "npm": npm,
@@ -426,6 +466,10 @@ def cek_dan_kirim_notifikasi(
             sisa = item.sisa_timedelta(now)
             sisa_menit = sisa.total_seconds() / 60.0
             teks_tutup = format_waktu_wib(item.waktu_selesai)
+            img_path = pilih_path_gambar_urgensi(
+                item.tingkat_urgensi(now),
+                sisa.total_seconds(),
+            )
 
             # -----------------------------------------------------------------
             # 1. NOTIFIKASI OTOMATIS: KUIS SEDANG BERJALAN
@@ -453,6 +497,7 @@ def cek_dan_kirim_notifikasi(
                             judul,
                             pesan,
                             ulang_menit=pengaturan.ulang_kuis_menit,
+                            gambar_path=img_path
                         )
                 continue
 
@@ -478,7 +523,7 @@ def cek_dan_kirim_notifikasi(
                             f"(dalam {format_sisa_waktu(menuju_mulai)})\n"
                             f"Tutup: {teks_tutup}"
                         )
-                        _dispatch(item.jadwal_id, kunci_pra, "sebelum_kuis", judul, pesan)
+                        _dispatch(item.jadwal_id, kunci_pra, "sebelum_kuis", judul, pesan, gambar_path=img_path)
 
             # Untuk pengingat deadline rutin, hormati Quiet Hours
             if sedang_quiet:
@@ -494,14 +539,21 @@ def cek_dan_kirim_notifikasi(
                 ambang_terdekat = min(ambang_terlewati)
                 kunci_ms = f"milestone:{ambang_terdekat}"
                 if (item.jadwal_id, kunci_ms) not in peta_riwayat:
-                    label = format_aturan_menit(ambang_terdekat)
-                    judul = f"Pengingat {item.jenis} ({label}): {item.nama}"
+                    ajakan = JUDUL_PENGINGAT.get(
+                        ambang_terdekat, f"Pengingat {item.jenis}"
+                    )
+                    if sisa_menit < 1440:
+                        judul = f"{ajakan} — {item.nama}"
+                    else:
+                        label = format_aturan_menit(ambang_terdekat)
+                        judul = f"{ajakan} ({label}) — {item.nama}"
+
                     pesan = (
                         f"{item.kategori}\n"
                         f"Sisa waktu: {format_sisa_waktu(sisa)}\n"
                         f"Tenggat: {teks_tutup}"
                     )
-                    if _dispatch(item.jadwal_id, kunci_ms, "milestone", judul, pesan):
+                    if _dispatch(item.jadwal_id, kunci_ms, "milestone", judul, pesan, gambar_path=img_path):
                         baru_kirim_milestone = True
 
             # -----------------------------------------------------------------
@@ -530,6 +582,7 @@ def cek_dan_kirim_notifikasi(
                         judul,
                         pesan,
                         ulang_menit=pengaturan.ulang_deadline_menit,
+                        gambar_path=img_path
                     )
 
     return terkirim

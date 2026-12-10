@@ -28,7 +28,7 @@ from src.models import (
 )
 from src.security import sanitasi_teks
 
-_MAKARA_PATH = BASE_DIR / "assets" / "makara_fasilkom.png"
+_LOGO_PATH = BASE_DIR / "assets" / "More Then 3 Days.png"
 
 
 def _e(nilai: object, maks: int = 300) -> str:
@@ -47,15 +47,42 @@ def _rapikan_html(fragment: str) -> str:
 @lru_cache(maxsize=1)
 def _ambil_makara_data_uri() -> Optional[str]:
     """Memuat logo resmi Makara Fasilkom UI dari assets/ sebagai base64 data URI."""
-    if not _MAKARA_PATH.is_file():
+    if not _LOGO_PATH.is_file():
         return None
     try:
-        b64 = base64.b64encode(_MAKARA_PATH.read_bytes()).decode("ascii")
+        b64 = base64.b64encode(_LOGO_PATH.read_bytes()).decode("ascii")
         return f"data:image/png;base64,{b64}"
     except OSError:
         return None
 
+@lru_cache(maxsize=8)
+def _ambil_asset_data_uri(nama_file: str) -> Optional[str]:
+    path = BASE_DIR / "assets" / nama_file
+    if not path.is_file():
+        return None
+    try:
+        ext = path.suffix.lower().lstrip(".")
+        mime = "image/jpeg" if ext in ("jpg", "jpeg") else f"image/{ext}"
+        b64 = base64.b64encode(path.read_bytes()).decode("ascii")
+        return f"data:{mime};base64,{b64}"
+    except OSError:
+        return None
 
+
+def _pilih_gambar_urgensi(urgensi: str, sisa_detik: float) -> Optional[str]:
+    if urgensi in ("Selesai", "Berakhir"):
+        return _ambil_asset_data_uri("No Active Deadline.png")
+    if 0 < sisa_detik < 3 * 3600:
+        return _ambil_asset_data_uri("less than 3 hours.png")
+    peta_gambar = {
+        "Dalam 7 hari": "More Then 3 Days.png",
+        "Dalam 3 hari": "1-3 dAYS.png",
+        "Mendesak": "3-24 haours.png",
+        "Sedang Berjalan": "less than 3 hours.png",
+        "Mendatang": "More Then 3 Days.png",
+    }
+    nama = peta_gambar.get(urgensi)
+    return _ambil_asset_data_uri(nama) if nama else None
 def _render_emblem_makara_html() -> str:
     """Mengembalikan elemen logo resmi Makara Fasilkom UI + garis vertikal biru-merah."""
     uri = _ambil_makara_data_uri()
@@ -349,10 +376,32 @@ textarea,
     color: var(--ink-secondary) !important;
 }}
 
+[data-testid="InputInstructions"] {{
+    display: none !important;
+}}
+
+/* Ubah pointer ketik menjadi pointer klik pada dropdown & pemilih tanggal/jam */
+[data-testid="stSelectbox"] [data-baseweb="select"],
+[data-testid="stSelectbox"] [data-baseweb="select"] > div,
+[data-testid="stSelectbox"] [data-baseweb="select"] > div > div,
+[data-testid="stSelectbox"] [data-baseweb="select"] span,
+[data-testid="stSelectbox"] [data-baseweb="select"] svg,
+.stDateInput input,
+.stTimeInput input {{
+    cursor: pointer !important;
+    caret-color: transparent !important;
+    user-select: none !important;
+}}
+[data-testid="stSelectbox"] input {{
+    pointer-events: none !important;
+    cursor: pointer !important;
+    caret-color: transparent !important;
+}}
+
 /* Tombol Primer (Biru Makara Fasilkom) & Sekunder */
-.stButton > button,
-.stFormSubmitButton > button,
-.stDownloadButton > button {{
+.stButton button,
+.stFormSubmitButton button,
+.stDownloadButton button {{
     border-radius: 6px !important;
     font-size: 0.84rem !important;
     font-weight: 500 !important;
@@ -383,7 +432,26 @@ textarea,
 .stFormSubmitButton > button p {{
     color: #FFFFFF !important;
 }}
-
+.stButton > button p,
+.stButton > button span,
+.stDownloadButton > button p,
+.stDownloadButton > button span {{
+    color: inherit !important;
+}}
+[data-baseweb="tooltip"],
+[role="tooltip"],
+[data-testid="stTooltipContent"] {{
+    background-color: #1E293B !important;
+    color: #F8FAFC !important;
+    border: 1px solid #334155 !important;
+    border-radius: 6px !important;
+}}
+[data-baseweb="tooltip"] *,
+[role="tooltip"] *,
+[data-testid="stTooltipContent"] * {{
+    color: #F8FAFC !important;
+    -webkit-text-fill-color: #F8FAFC !important;
+}}
 /* Expander bersih */
 [data-testid="stExpander"] {{
     background-color: var(--bg-surface) !important;
@@ -426,7 +494,8 @@ textarea,
 .pn-makara-img {{
     width: 40px;
     height: 41px;
-    object-fit: contain;
+    object-fit: cover;
+    border-radius: 8px;
     display: block;
 }}
 .pn-brand-mark {{
@@ -908,7 +977,14 @@ textarea,
     line-height: 1.45;
     margin: 0;
 }}
-
+.pn-status-thumb {{
+    width: 34px;
+    height: 34px;
+    border-radius: 6px;
+    object-fit: cover;
+    flex-shrink: 0;
+    border: 1px solid var(--border-hairline);
+}}
 /* --- Responsif Layar HP (<= 640px) --- */
 @media (max-width: 640px) {{
     .block-container {{
@@ -1043,22 +1119,18 @@ def render_auth_header_html() -> str:
 def render_topbar_html(
     npm: str,
     prodi: str,
-    worker_aktif: bool,
-    mode_server: bool,
-    terakhir_sync_teks: Optional[str],
+    worker_aktif: bool = False,
+    mode_server: bool = False,
+    terakhir_sync_teks: Optional[str] = None,
     backend_db: Optional[str] = None,
 ) -> str:
     """Header putih resmi Fasilkom UI dengan Makara, garis vertikal biru-merah, & chip status."""
     emblem = _render_emblem_makara_html()
-    dot_cls = "pn-dot-ok" if worker_aktif else "pn-dot-muted"
-    worker_teks = "Worker aktif" if worker_aktif else "Worker siaga"
-    mode_teks = "Server Multi-User" if mode_server else "Lokal"
     prodi_label = {
         "IK": "Ilmu Komputer (IK)",
         "SI": "Sistem Informasi (SI)",
         "AI": "Kecerdasan Artifisial (AI)",
     }.get(prodi, prodi)
-    db_chip = f'<span class="pn-chip">DB: {_e(backend_db, 30)}</span>' if backend_db else ""
     sync_chip = (
         f'<span class="pn-chip pn-chip-mono">Sync: {_e(terakhir_sync_teks, 60)}</span>'
         if terakhir_sync_teks
@@ -1077,9 +1149,6 @@ def render_topbar_html(
     <div class="pn-meta-strip">
         <span class="pn-chip pn-chip-mono">{_e(npm, 20)}</span>
         <span class="pn-chip pn-chip-prodi">{_e(prodi_label, 40)}</span>
-        <span class="pn-chip">{_e(mode_teks, 30)}</span>
-        {db_chip}
-        <span class="pn-chip"><span class="pn-dot {dot_cls}"></span>{_e(worker_teks, 30)}</span>
         {sync_chip}
     </div>
 </div>
@@ -1166,17 +1235,25 @@ def render_schedule_row_html(
     CommonMark via `_rapikan_html()`.
     """
     urgensi = item.tingkat_urgensi(sekarang)
-    sisa_teks = format_sisa_waktu(item.sisa_timedelta(sekarang))
+    sisa = item.sisa_timedelta(sekarang)
+    sisa_teks = format_sisa_waktu(sisa)
+    img_uri = _pilih_gambar_urgensi(urgensi, sisa.total_seconds())
+    img_html = (
+        f'<img src="{img_uri}" alt="{_e(urgensi, 40)}" class="pn-status-thumb" />'
+        if img_uri
+        else ""
+    )
 
     peta_gaya = {
-        "Sedang Berjalan": ("danger", "SEDANG BERJALAN"),
-        "Mendesak": ("danger", "MENDESAK"),
-        "Dalam 3 hari": ("warn", "DALAM 3 HARI"),
-        "Dalam 7 hari": ("info", "DALAM 7 HARI"),
-        "Selesai": ("ok", "SELESAI"),
-        "Berakhir": ("neutral", "BERAKHIR"),
-        "Mendatang": ("neutral", "MENDATANG"),
+        "Mendatang": ("neutral", "Panda Pantau Dulu 👀"),
+        "Dalam 7 hari": ("info", "Bangun Dulu, Bestie 🐼"),
+        "Dalam 3 hari": ("warn", "Gas Sebelum Begadang ⚡"),
+        "Mendesak": ("danger", "Snooze Terakhir!"),
+        "Sedang Berjalan": ("danger", "Kuisnya Live, Gas Masuk! 🎯"),
+        "Selesai": ("ok", "Beres, Boleh Rebahan 😎"),
+        "Berakhir": ("neutral", "Waktunya Udah Lewat 💤"),
     }
+
     nada, label_badge = peta_gaya.get(urgensi, ("neutral", urgensi.upper()))
 
     dot_live = '<span class="pn-dot pn-dot-live"></span>' if urgensi == "Sedang Berjalan" else ""
@@ -1225,6 +1302,7 @@ def render_schedule_row_html(
 <div class="pn-row pn-row-{nada}">
     <div class="pn-row-main">
         <div class="pn-row-top">
+            {img_html}
             <span class="{cls_title}">{_e(item.nama, 200)}</span>
             <span class="pn-badge pn-badge-{nada}">{dot_live}{_e(label_badge, 30)}</span>
         </div>
